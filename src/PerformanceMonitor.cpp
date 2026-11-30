@@ -68,3 +68,29 @@ void PerformanceMonitor::recordLatency(double latency)
     latencyCount++;
     totalLatency += latency;
 }
+
+double PerformanceMonitor::getAverageProcessingTime() const
+{
+    return frameCount > 0 ? totalProcessingTime / frameCount : 0;
+}
+
+double PerformanceMonitor::getAverageLatency() const
+{
+    return latencyCount > 0 ? totalLatency / latencyCount : 0;
+}
+
+double PerformanceMonitor::getAverageFPS() const
+{
+    double avg = getAverageProcessingTime();
+    return avg > 0 ? 1000.0 / avg : 0;
+}
+
+int PerformanceMonitor::getMissedDeadlines() const
+{
+    return missedDeadlines;
+}
+
+int PerformanceMonitor::getFrameCount() const
+{
+    return frameCount;
+}

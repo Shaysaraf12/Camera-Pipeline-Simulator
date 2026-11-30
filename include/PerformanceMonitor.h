@@ -17,10 +17,18 @@ private:
     int latencyCount = 0;
 
 public:
-    void start();
-    double stop();
 
+    void start();
     void recordFrame(double processingTime);
     void recordLatency(double latency);
     void printSummary() const;
+
+    double getAverageProcessingTime() const;
+    double getAverageLatency() const;
+    double getAverageFPS() const;
+    double stop();
+
+
+    int getMissedDeadlines() const;
+    int getFrameCount() const;
 };

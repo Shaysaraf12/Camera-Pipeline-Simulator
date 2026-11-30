@@ -12,9 +12,10 @@ private:
     std::queue<T> frames;
     std::mutex mtx;
     std::condition_variable cvNotEmpty;
-    std::condition_variable cvNotFull;
+   // std::condition_variable cvNotFull;
     size_t capacity;
     size_t maxQueueSize = 0;
+    size_t droppedFrames = 0;
     bool closed = false;
 
 public:
@@ -25,12 +26,15 @@ public:
     {
         std::unique_lock<std::mutex> lock(mtx);
 
-        cvNotFull.wait(lock, [this] {
-            return frames.size() < capacity || closed;
-        });
-
         if (closed)
-            return false;
+        return false;
+
+        if (frames.size() >= capacity)
+        {
+            frames.pop();
+            droppedFrames++;
+
+        }
 
         frames.push(frame);
         maxQueueSize = std::max(maxQueueSize, frames.size());
@@ -53,7 +57,7 @@ public:
         frame = frames.front();
         frames.pop();
 
-        cvNotFull.notify_one();
+        //cvNotFull.notify_one();
 
         return true;
     }
@@ -71,12 +75,18 @@ public:
         }
 
         cvNotEmpty.notify_all();
-        cvNotFull.notify_all();
+       // cvNotFull.notify_all();
     }
 
-        size_t size()
+    size_t size()
     {
         std::lock_guard<std::mutex> lock(mtx);
         return frames.size();
     }
+
+    size_t getDroppedFrames()
+  {
+    std::lock_guard<std::mutex> lock(mtx);
+    return droppedFrames;
+  }
 };

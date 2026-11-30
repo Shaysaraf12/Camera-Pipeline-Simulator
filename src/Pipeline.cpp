@@ -6,8 +6,11 @@
 #include <iostream>
 #include <opencv2/opencv.hpp>
 
-Pipeline::Pipeline(const std::string& videoPath, double fps)
-    : camera(videoPath, fps)
+Pipeline::Pipeline(const std::string& videoPath, double fps, bool displayEnabled)
+    : camera(videoPath, fps),
+      frameQueue(10),
+      displayQueue(10),
+      displayEnabled(displayEnabled)
 {
 }
 
@@ -62,12 +65,15 @@ void Pipeline::runConsumer()
         };
 
         if (!displayQueue.push(result))
-            break;
+            {
+                break;
+            }
+        //std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-        std::cout << "ID: " << frame.getId()
-                  << " | Total: " << totalTime << " ms"
-                  << " | Processing FPS: " << processingFPS
-                  << std::endl;
+       // std::cout << "ID: " << frame.getId()
+           //       << " | Total: " << totalTime << " ms"
+             //     << " | Processing FPS: " << processingFPS
+               //   << std::endl;
     }
 
     displayQueue.close();
@@ -77,49 +83,28 @@ void Pipeline::runConsumer()
 void Pipeline::displayFrames()
 {
     ProcessedFrame result;
+
     int displayedFrames = 0;
     auto lastTime = std::chrono::steady_clock::now();
 
-    cv::namedWindow("Original", cv::WINDOW_NORMAL);
-    cv::namedWindow("Processed", cv::WINDOW_NORMAL);
-    cv::namedWindow("Blurred", cv::WINDOW_NORMAL);
-    cv::namedWindow("Edges", cv::WINDOW_NORMAL);
-
-    cv::resizeWindow("Original", 480, 270);
-    cv::resizeWindow("Processed", 480, 270);
-    cv::resizeWindow("Blurred", 480, 270);
-    cv::resizeWindow("Edges", 480, 270);
-
-    cv::moveWindow("Original", 0, 0);
-    cv::moveWindow("Processed", 490, 0);
-    cv::moveWindow("Blurred", 0, 300);
-    cv::moveWindow("Edges", 490, 300);
+    display.initialize();
 
     while (displayQueue.pop(result))
     {
-        cv::imshow("Original", result.original.getPixels());
-        cv::imshow("Processed", result.grayscale.getPixels());
-        cv::imshow("Blurred", result.blurred.getPixels());
-        cv::imshow("Edges", result.edges.getPixels());
+        display.show(result);
 
         auto now = std::chrono::steady_clock::now();
 
         double latency = std::chrono::duration<double, std::milli>(
-        now - result.original.getCaptureTime()
+            now - result.original.getCaptureTime()
         ).count();
-        
+
         monitor.recordLatency(latency);
-
-        std::cout << "Frame ID: " << result.original.getId()
-          << " | Latency: " << latency << " ms" << std::endl;
-
-        std::cout << "Frame Queue: " << frameQueue.size()
-          << " | Display Queue: " << displayQueue.size()
-          << std::endl;
 
         displayedFrames++;
 
         auto currentTime = std::chrono::steady_clock::now();
+
         double elapsed = std::chrono::duration<double>(
             currentTime - lastTime
         ).count();
@@ -127,24 +112,22 @@ void Pipeline::displayFrames()
         if (elapsed >= 1.0)
         {
             std::cout << "Actual Display FPS: "
-                    << displayedFrames / elapsed << std::endl;
+                      << displayedFrames / elapsed << std::endl;
 
             displayedFrames = 0;
             lastTime = currentTime;
         }
 
-        if (cv::waitKey(1) == 27)
+        if (display.pollKey() == 27)
         {
             running.store(false);
-
             frameQueue.close();
             displayQueue.close();
-
             break;
         }
     }
 
-    cv::destroyAllWindows();
+    display.close();
 }
 
 // Main pipeline execution
@@ -153,15 +136,33 @@ void Pipeline::run()
     std::thread producerThread(&Pipeline::runProducer, this);
     std::thread consumerThread(&Pipeline::runConsumer, this);
 
-    displayFrames();
+    if (displayEnabled)
+        displayFrames();
+    else
+    {
+        ProcessedFrame result;
+        while (displayQueue.pop(result))
+        {
+            double latency = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() -
+                result.original.getCaptureTime()
+            ).count();
+
+            monitor.recordLatency(latency);
+        }
+    }
 
     producerThread.join();
     consumerThread.join();
 
     monitor.printSummary();
+
     std::cout << "Max Frame Queue Size: "
-          << frameQueue.getMaxSize() << std::endl;
+              << frameQueue.getMaxSize() << std::endl;
 
     std::cout << "Max Display Queue Size: "
-          << displayQueue.getMaxSize() << std::endl;
+              << displayQueue.getMaxSize() << std::endl;
+
+    std::cout << "Dropped Frames: "
+              << frameQueue.getDroppedFrames() << std::endl;
 }
