@@ -1,6 +1,11 @@
+
 #include "PipelineBenchmark.h"
 #include "Pipeline.h"
+#include "MultiCameraManager.h"
+
 #include <iostream>
+#include <vector>
+#include <string>
 
 int main()
 {
@@ -15,12 +20,13 @@ int main()
         std::cout << "1. Single Thread\n";
         std::cout << "2. Multithreading\n";
         std::cout << "3. Benchmark (Compare Both)\n";
-        std::cout << "4. Exit\n";
+        std::cout << "4. Multi Camera\n";
+        std::cout << "5. Exit\n";
         std::cout << "Choose an option: ";
 
         std::cin >> choice;
 
-        if (choice == 4)
+        if (choice == 5)
             break;
 
         if (choice == 3)
@@ -65,15 +71,39 @@ int main()
 
             if (choice == 1)
             {
-                // Single Thread - implemented separately
                 PipelineBenchmark benchmark(videoPath, fps);
-                benchmark.runSingleThread(displayChoice == 1);            
+                benchmark.runSingleThread(displayChoice == 1);
             }
             else
             {
                 Pipeline pipeline(videoPath, fps, displayChoice == 1);
                 pipeline.run();
             }
+        }
+        else if (choice == 4)
+        {
+            std::vector<std::string> videoPaths = {
+                "assets/video.mp4",
+                "assets/video2.mp4"
+            };
+
+            int mode;
+
+            std::cout << "\n========== MULTI CAMERA ==========\n";
+            std::cout << "1. Single Thread\n";
+            std::cout << "2. Multithreading\n";
+            std::cout << "Choose mode: ";
+
+            std::cin >> mode;
+
+            if (mode != 1 && mode != 2)
+            {
+                std::cout << "Invalid mode.\n";
+                continue;
+            }
+
+            MultiCameraManager manager(videoPaths, fps);
+            manager.run(mode == 2);
         }
         else
         {
