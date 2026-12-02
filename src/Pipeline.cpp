@@ -1,168 +1,116 @@
-
 #include "Pipeline.h"
 
-#include <chrono>
-#include <thread>
 #include <iostream>
-#include <opencv2/opencv.hpp>
+#include <thread>
+#include <vector>
 
-Pipeline::Pipeline(const std::string& videoPath, double fps, bool displayEnabled)
-    : camera(videoPath, fps),
-      frameQueue(10),
-      displayQueue(10),
-      displayEnabled(displayEnabled)
+Pipeline::Pipeline(Camera& camera, Mode mode, size_t queueCapacity,
+                   FrameDisplay* display)
+    : camera(camera),
+      mode(mode),
+      display(display),
+      monitor(camera.getFPS()),
+      captured(queueCapacity),
+      grayDone(queueCapacity),
+      blurDone(queueCapacity),
+      finished(queueCapacity)
 {
 }
 
-// Producer
-void Pipeline::runProducer()
+// Thread 1: takes frames from the camera at the camera's rhythm.
+void Pipeline::produce()
 {
     while (running.load())
     {
-        Frame frame = camera.capture();
-
-        if (!running.load() || frame.empty())
+        Frame frame = camera.nextFrame();
+        if (frame.empty())
             break;
 
-        if (!frameQueue.push(frame))
-            break;
-
-        std::this_thread::sleep_for(std::chrono::milliseconds(33));
+        ProcessedFrame item;
+        item.original = frame;
+        captured.push(item);
     }
 
-    frameQueue.close();
+    captured.close();
 }
 
-// Consumer
-void Pipeline::runConsumer()
+// A processing thread: pop from `in`, do the work, push to `out`.
+// When `in` is closed and empty, close `out` so the next thread stops too.
+void Pipeline::runStage(Queue& in, Queue& out, Work work)
 {
-    Frame frame;
-    while (frameQueue.pop(frame))
+    ProcessedFrame item;
+
+    while (in.pop(item))
     {
-        if (!running.load())
-            break;
+        Clock::time_point start = Clock::now();
+        work(item);
+        item.processingMs += msSince(start);
 
-        monitor.start();
-        Frame grayscale = processor.toGrayscale(frame);
-        double grayTime = monitor.stop();
+        out.push(item);
+    }
 
-        monitor.start();
-        Frame blurred = processor.blur(grayscale);
-        double blurTime = monitor.stop();
+    out.close();
+}
 
-        monitor.start();
-        Frame edges = processor.detectEdges(blurred);
-        double edgesTime = monitor.stop();
+// Last step, on the calling thread: statistics and (optionally) display.
+void Pipeline::sink()
+{
+    ProcessedFrame item;
 
-        double totalTime = grayTime + blurTime + edgesTime;
+    while (finished.pop(item))
+    {
+        double latency = msSince(item.original.getCaptureTime());
+        monitor.recordFrame(item.processingMs, latency);
 
-        monitor.recordFrame(totalTime);
+        if (display)
+        {
+            display->show(item);
 
-        double processingFPS = 1000.0 / totalTime;
-
-        ProcessedFrame result{
-            frame, grayscale, blurred, edges
-        };
-
-        if (!displayQueue.push(result))
+            if (display->pollKey() == 27)  // ESC
             {
+                running.store(false);
                 break;
             }
-        //std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-       // std::cout << "ID: " << frame.getId()
-           //       << " | Total: " << totalTime << " ms"
-             //     << " | Processing FPS: " << processingFPS
-               //   << std::endl;
-    }
-
-    displayQueue.close();
-}
-
-// Display
-void Pipeline::displayFrames()
-{
-    ProcessedFrame result;
-
-    int displayedFrames = 0;
-    auto lastTime = std::chrono::steady_clock::now();
-
-    display.initialize();
-
-    while (displayQueue.pop(result))
-    {
-        display.show(result);
-
-        auto now = std::chrono::steady_clock::now();
-
-        double latency = std::chrono::duration<double, std::milli>(
-            now - result.original.getCaptureTime()
-        ).count();
-
-        monitor.recordLatency(latency);
-
-        displayedFrames++;
-
-        auto currentTime = std::chrono::steady_clock::now();
-
-        double elapsed = std::chrono::duration<double>(
-            currentTime - lastTime
-        ).count();
-
-        if (elapsed >= 1.0)
-        {
-            std::cout << "Actual Display FPS: "
-                      << displayedFrames / elapsed << std::endl;
-
-            displayedFrames = 0;
-            lastTime = currentTime;
-        }
-
-        if (display.pollKey() == 27)
-        {
-            running.store(false);
-            frameQueue.close();
-            displayQueue.close();
-            break;
         }
     }
-
-    display.close();
 }
 
-// Main pipeline execution
 void Pipeline::run()
 {
-    std::thread producerThread(&Pipeline::runProducer, this);
-    std::thread consumerThread(&Pipeline::runConsumer, this);
+    Work gray  = [this](ProcessedFrame& f) { f.grayscale = processor.toGrayscale(f.original); };
+    Work blur  = [this](ProcessedFrame& f) { f.blurred = processor.blur(f.grayscale); };
+    Work edges = [this](ProcessedFrame& f) { f.edges = processor.detectEdges(f.blurred); };
 
-    if (displayEnabled)
-        displayFrames();
+    std::vector<std::thread> threads;
+    threads.emplace_back(&Pipeline::produce, this);
+
+    if (mode == Mode::ProducerConsumer)
+    {
+        Work all = [&](ProcessedFrame& f) { gray(f); blur(f); edges(f); };
+        threads.emplace_back(&Pipeline::runStage, this,
+                             std::ref(captured), std::ref(finished), all);
+    }
     else
     {
-        ProcessedFrame result;
-        while (displayQueue.pop(result))
-        {
-            double latency = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() -
-                result.original.getCaptureTime()
-            ).count();
-
-            monitor.recordLatency(latency);
-        }
+        threads.emplace_back(&Pipeline::runStage, this,
+                             std::ref(captured), std::ref(grayDone), gray);
+        threads.emplace_back(&Pipeline::runStage, this,
+                             std::ref(grayDone), std::ref(blurDone), blur);
+        threads.emplace_back(&Pipeline::runStage, this,
+                             std::ref(blurDone), std::ref(finished), edges);
     }
 
-    producerThread.join();
-    consumerThread.join();
+    monitor.beginRun(camera.getStartTime());
+    sink();
+    monitor.endRun();
 
-    monitor.printSummary();
+    // After ESC the sink stopped early: close the queues so every
+    // thread wakes up and finishes.
+    captured.close();
+    grayDone.close();
+    blurDone.close();
+    finished.close();
 
-    std::cout << "Max Frame Queue Size: "
-              << frameQueue.getMaxSize() << std::endl;
-
-    std::cout << "Max Display Queue Size: "
-              << displayQueue.getMaxSize() << std::endl;
-
-    std::cout << "Dropped Frames: "
-              << frameQueue.getDroppedFrames() << std::endl;
+    for (auto& thread : threads)
+        thread.join();
 }

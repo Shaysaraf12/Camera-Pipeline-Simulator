@@ -1,47 +1,53 @@
 #include "Camera.h"
-#include "Frame.h"
 
-using namespace std;
+#include <thread>
 
-Camera::Camera(const string& videoPath, double fps)
-    : width(0), height(0), fps(fps), frameId(0)
+Camera::Camera(FrameBuffer frames, double fps)
+    : frames(std::move(frames)),
+      fps(fps),
+      interval(std::chrono::duration_cast<Clock::duration>(
+          std::chrono::duration<double>(1.0 / fps)))
 {
-    video.open(videoPath);
+}
 
-    if (video.isOpened()) {
-        width = video.get(cv::CAP_PROP_FRAME_WIDTH);
-        height = video.get(cv::CAP_PROP_FRAME_HEIGHT);
+void Camera::start(Clock::time_point startTime, double seconds)
+{
+    this->startTime = startTime;
+    totalFrames = static_cast<int>(seconds * fps);
+    nextIndex = 0;
+    delivered = 0;
+    skipped = 0;
+}
+
+Frame Camera::nextFrame()
+{
+    if (nextIndex >= totalFrames)
+        return Frame();
+
+    // Sleep until the sensor produces the next frame. sleep_until (and not
+    // sleep_for) keeps the rhythm exact: small delays do not add up.
+    std::this_thread::sleep_until(startTime + interval * nextIndex);
+
+    // If we woke up late, newer frames already replaced the one we wanted.
+    // Jump to the newest one and count the ones we missed.
+    int newest = static_cast<int>((Clock::now() - startTime) / interval);
+    if (newest >= totalFrames)
+        newest = totalFrames - 1;
+
+    if (newest > nextIndex)
+    {
+        skipped += newest - nextIndex;
+        nextIndex = newest;
     }
-}
 
-Frame Camera::capture()
-{
-    cv::Mat pixels;
+    Clock::time_point captureTime = startTime + interval * nextIndex;
+    const cv::Mat& pixels = (*frames)[nextIndex % frames->size()];
+    double timestampMs = nextIndex * 1000.0 / fps;
 
-    if (!video.read(pixels))
-        return Frame(pixels, -1, 0.0);
+    Frame frame(pixels, nextIndex, timestampMs, captureTime);
 
-    double timestamp = frameId * (1000.0 / fps);
+    nextIndex++;
+    delivered++;
 
-    return Frame(pixels, frameId++, timestamp);
-}
-
-int Camera::getWidth() const {
-    return width;
-}
-
-int Camera::getHeight() const {
-    return height;
-}
-
-double Camera::getFPS() const {
-    return fps;
-}
-
-int Camera::getFrameId() const {
-    return frameId;
-}
-
-bool Camera::isOpened() const {
-    return video.isOpened();
+    return frame;
 }

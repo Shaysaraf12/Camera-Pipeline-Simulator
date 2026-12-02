@@ -1,96 +1,82 @@
 #include "PerformanceMonitor.h"
+
 #include <iostream>
 
-void PerformanceMonitor::start()
+PerformanceMonitor::PerformanceMonitor(double targetFps)
+    : targetFps(targetFps)
 {
-    startTime = std::chrono::steady_clock::now();
 }
 
-double PerformanceMonitor::stop()
+void PerformanceMonitor::beginRun(Clock::time_point start)
 {
-    auto endTime = std::chrono::steady_clock::now();
-
-    std::chrono::duration<double, std::milli> elapsed =
-        endTime - startTime;
-
-    return elapsed.count();
+    runStart = start;
+    runEnd = start;
 }
 
-void PerformanceMonitor::recordFrame(double processingTime)
+void PerformanceMonitor::endRun()
 {
-    if (frameCount == 0 || processingTime < minTime)
-        minTime = processingTime;
+    runEnd = Clock::now();
+}
 
-    if (processingTime > maxTime)
-        maxTime = processingTime;
+void PerformanceMonitor::recordFrame(double processingMs, double latencyMs)
+{
+    if (frameCount == 0 || processingMs < minProcessing)
+        minProcessing = processingMs;
+    if (processingMs > maxProcessing)
+        maxProcessing = processingMs;
 
-    frameCount++;
-    totalProcessingTime += processingTime;
+    if (frameCount == 0 || latencyMs < minLatency)
+        minLatency = latencyMs;
+    if (latencyMs > maxLatency)
+        maxLatency = latencyMs;
 
-    if (processingTime > 1000.0 / 30)
+    if (processingMs > 1000.0 / targetFps)
         missedDeadlines++;
+
+    totalProcessing += processingMs;
+    totalLatency += latencyMs;
+    frameCount++;
+}
+
+double PerformanceMonitor::getRunSeconds() const
+{
+    return std::chrono::duration<double>(runEnd - runStart).count();
+}
+
+double PerformanceMonitor::getThroughputFPS() const
+{
+    double seconds = getRunSeconds();
+    return seconds > 0 ? frameCount / seconds : 0;
+}
+
+double PerformanceMonitor::getAverageProcessingTime() const
+{
+    return frameCount > 0 ? totalProcessing / frameCount : 0;
+}
+
+double PerformanceMonitor::getAverageLatency() const
+{
+    return frameCount > 0 ? totalLatency / frameCount : 0;
 }
 
 void PerformanceMonitor::printSummary() const
 {
     if (frameCount == 0)
+    {
+        std::cout << "No frames were processed.\n";
         return;
+    }
 
-    double averageTime = totalProcessingTime / frameCount;
-    double averageFPS = 1000.0 / averageTime;
-
-    std::cout << "\n--- Performance Summary ---\n";
-    std::cout << "Total Frames: " << frameCount << std::endl;
-    std::cout << "Average Time: " << averageTime << " ms\n";
-    std::cout << "Min Time: " << minTime << " ms\n";
-    std::cout << "Max Time: " << maxTime << " ms\n";
-    std::cout << "Average FPS: " << averageFPS << std::endl;
-    std::cout << "Missed Deadlines: " << missedDeadlines << std::endl;
-
-    if (latencyCount > 0) {
-    double averageLatency = totalLatency / latencyCount;
-
-    std::cout << "\n--- Latency Summary ---\n";
-    std::cout << "Average Latency: " << averageLatency << " ms\n";
-    std::cout << "Min Latency: " << minLatency << " ms\n";
-    std::cout << "Max Latency: " << maxLatency << " ms\n";
-   }
-}
-
-void PerformanceMonitor::recordLatency(double latency)
-{
-    if (latencyCount == 0 || latency < minLatency)
-        minLatency = latency;
-
-    if (latency > maxLatency)
-        maxLatency = latency;
-
-    latencyCount++;
-    totalLatency += latency;
-}
-
-double PerformanceMonitor::getAverageProcessingTime() const
-{
-    return frameCount > 0 ? totalProcessingTime / frameCount : 0;
-}
-
-double PerformanceMonitor::getAverageLatency() const
-{
-    return latencyCount > 0 ? totalLatency / latencyCount : 0;
-}
-
-double PerformanceMonitor::getAverageFPS() const
-{
-    double avg = getAverageProcessingTime();
-    return avg > 0 ? 1000.0 / avg : 0;
-}
-
-int PerformanceMonitor::getMissedDeadlines() const
-{
-    return missedDeadlines;
-}
-
-int PerformanceMonitor::getFrameCount() const
-{
-    return frameCount;
+    std::cout << "\n--- Performance Summary ---\n"
+              << "Frames processed:  " << frameCount << '\n'
+              << "Run time:          " << getRunSeconds() << " s\n"
+              << "Throughput FPS:    " << getThroughputFPS()
+              << " (target " << targetFps << ")\n"
+              << "Processing time:   avg " << getAverageProcessingTime()
+              << " ms | min " << minProcessing
+              << " | max " << maxProcessing << '\n'
+              << "Latency:           avg " << getAverageLatency()
+              << " ms | min " << minLatency
+              << " | max " << maxLatency << '\n'
+              << "Missed deadlines:  " << missedDeadlines << '\n';
 }
